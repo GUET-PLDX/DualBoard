@@ -206,7 +206,7 @@ void ExplicitRelaxOverridesNavigation() {
   assert(SelectOutputMode(Mode::FOLLOW, true, Mode::NAVIGATION, true, true,
                           false, true) == Mode::NAVIGATION);
   assert(SelectOutputMode(Mode::ROTOR, false, Mode::NAVIGATION, true, false,
-                          false, true) == Mode::RELAX);
+                          false, true) == Mode::ROTOR);
   assert(SelectOutputMode(Mode::HOLE, false, Mode::NAVIGATION, true, false,
                           false, true) == Mode::RELAX);
 }

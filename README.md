@@ -157,3 +157,5 @@ decision freshness 与运动链路的 `last_rx_time_ms_`、`online_` 和安全�
 使用 xrobot 1.0.1 的 `module` / 有序 `args`；构造函数显式注入外设与服务，实例按依赖顺序创建。参数名和顺序以头文件中的构造函数为准，固件示例见 `User/RobotConfig/`。
 
 保留 PLDX 控制、协议、超时与离线保护。 `OnMonitor()` 由生成的监控循环直接调用。
+
+统一 FeedAI 后，SD 选择全局模式。AUTO 中导航失效即回退遥控速度和 SB 运动模式，并按 SA 请求运行现有手动构型联锁；导航恢复时立即回到导航运动和折展路径。CMD 在实际底盘来源变化时更新既有 control_revision，供构型状态复位和折展命令交接。SB 的 RELAX 和遥控失控处理保留原优先级。
