@@ -5,9 +5,9 @@
 module_description: 双板定频 CAN 业务帧模块，通过 LibXR Topic 保持上层接口并使用 Classic CAN 固定帧同步双板状态
 depends:
 - id: GUET-PLDX/CMD
-  ref: 30b443bb9cc17a9060e7bbba33c5169cf6837b2e
+  ref: 4c4c66bf69a184242a6390036e59ac7515d42287
 - id: GUET-PLDX/Chassis
-  ref: 501875337b760687a7abe61b5dff66dcb97b77af
+  ref: 06d0ef40fce239cd46b4861690acfd111cbbeb99
 - id: GUET-PLDX/PowerControl
   ref: 5d06d27928970a736283d3f6273383534517c4f9
 - id: GUET-PLDX/Referee
