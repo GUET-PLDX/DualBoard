@@ -7,9 +7,9 @@ depends:
 - id: GUET-PLDX/CMD
   ref: be4e1c5cd71a6e35addd92f0c21196bda49d89e8
 - id: GUET-PLDX/Chassis
-  ref: c00228ee822196b5973dd4150a5b78b4625ee4c2
+  ref: 9ee13affde38a99802511bc676d3c3af0c289099
 - id: GUET-PLDX/PowerControl
-  ref: 5d06d27928970a736283d3f6273383534517c4f9
+  ref: 8a444c71c8bfc99bf68b7b49a7fb7ba23111351a
 - id: GUET-PLDX/Referee
   ref: 48dc2a88b7ae7ce4ce34cc1b8b68fa1f3c3cfa2e
 === END MANIFEST === */
