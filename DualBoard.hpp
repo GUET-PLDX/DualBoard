@@ -7,7 +7,7 @@ depends:
 - id: GUET-PLDX/CMD
   ref: be4e1c5cd71a6e35addd92f0c21196bda49d89e8
 - id: GUET-PLDX/Chassis
-  ref: 0c44556c20f5babb8fe0c9f1a29886c88226ea8d
+  ref: c00228ee822196b5973dd4150a5b78b4625ee4c2
 - id: GUET-PLDX/PowerControl
   ref: 5d06d27928970a736283d3f6273383534517c4f9
 - id: GUET-PLDX/Referee
