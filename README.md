@@ -139,7 +139,7 @@ decision freshness，100 ms 没有有效 decision 后允许发送端重启并复
 decision freshness 与运动链路的 `last_rx_time_ms_`、`online_` 和安全状态完全分离，
 缺失 decision 不会放宽运动失联保护。
 
-`GetEvent()` 暴露给 `EventBinder`。云台侧把左拨杆模式和导航模式分开放：`EventBinder` 写入遥控槽，`nav_chassis_mode` 写入导航槽。这些输入只更新待选模式；收到 `control_state` 时，将本次命令与有效模式一起锁存。仅 CMD 自动档且 AI 底盘在线时采用导航槽，AI 断流回退使用遥控模式。协议线程只读取锁存结果，不查询 CMD。遥控失联或控制结果超过 `offline_timeout_ms` 未刷新时输出 `RELAX`、零运动和无效前馈，但不清掉遥控槽；失联事件会立即锁存失能状态。底盘侧仅在模式变化或链路恢复时调用 `chassis->GetEvent().Active(mode)`，避免 10 ms 周期帧反复重置底盘 PID。
+云台侧不接 `EventBinder`，也不订阅导航模式 Topic。收到 `control_state` 时，把 CMD 已仲裁的 `motion` 映射为线上帧模式，并与本次命令一起锁存；`source` 为遥控时由折展联锁决定实际模式与折叠动作。协议线程只读取锁存结果，不查询 CMD。遥控失联或控制结果超过 `offline_timeout_ms` 未刷新时输出 `RELAX`、零运动和无效前馈；失联事件会立即锁存失能状态。底盘侧仅在模式变化或链路恢复时调用 `chassis->GetEvent().Active(mode)`，避免 10 ms 周期帧反复重置底盘 PID。
 
 ## 失联保护
 

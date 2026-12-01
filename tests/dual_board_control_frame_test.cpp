@@ -148,29 +148,14 @@ void UseCapacitorFrameRoundTrip() {
   assert(!Pldx::DualBoardControl::DecodeUseCapacitor(frame, enabled));
 }
 
-void SelectsChassisOutputMode() {
-  using Pldx::DualBoardControl::SelectOutputMode;
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::ROTOR, false, true, true) ==
-         Mode::RELAX);
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::ROTOR, false, true,
-                          false) == Mode::FOLLOW);
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::ROTOR, true, true, false) ==
-         Mode::ROTOR);
-  assert(SelectOutputMode(Mode::FOLLOW, false, Mode::ROTOR, true, true,
-                          false) == Mode::FOLLOW);
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::ROTOR, true, false,
-                          false) == Mode::FOLLOW);
-
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::HOLE, true, true, false) ==
-         Mode::RELAX);
-  assert(SelectOutputMode(Mode::HOLE, true, Mode::NAVIGATION, false, true,
-                          false) == Mode::HOLE);
-  assert(SelectOutputMode(Mode::HOLE, true, Mode::NAVIGATION, false, true,
-                          true) == Mode::RELAX);
-  assert(SelectOutputMode(Mode::HOLE, true, Mode::NAVIGATION, true, true,
-                          false) == Mode::NAVIGATION);
-  assert(SelectOutputMode(Mode::HOLE, true, Mode::NAVIGATION, true, false,
-                          false) == Mode::RELAX);
+void MapsArbitratedMotionToWireMode() {
+  using Pldx::DualBoardControl::MotionMode;
+  assert(MotionMode(CMD::ChassisMotion::RELAX) == Mode::RELAX);
+  assert(MotionMode(CMD::ChassisMotion::FOLLOW) == Mode::FOLLOW);
+  assert(MotionMode(CMD::ChassisMotion::ROTOR) == Mode::ROTOR);
+  assert(MotionMode(CMD::ChassisMotion::NAVIGATION) == Mode::NAVIGATION);
+  assert(MotionMode(CMD::ChassisMotion::NAVIGATION_ROTOR) ==
+         Mode::NAVIGATION_ROTOR);
 }
 
 void MapsManualHoleVelocityInFoldedFrontFrame() {
@@ -194,47 +179,17 @@ void MapsManualHoleVelocityInFoldedFrontFrame() {
   }
 }
 
-void ExplicitRelaxOverridesNavigation() {
-  using Pldx::DualBoardControl::SelectOutputMode;
-  for (Mode navigation :
-       {Mode::NAVIGATION, Mode::NAVIGATION_ROTOR, Mode::HOLE}) {
-    assert(SelectOutputMode(Mode::RELAX, true, navigation, true, true, false,
-                            true) == Mode::RELAX);
-    assert(SelectOutputMode(Mode::RELAX, true, navigation, true, true, false) ==
-           (navigation == Mode::HOLE ? Mode::RELAX : navigation));
-  }
-  assert(SelectOutputMode(Mode::FOLLOW, true, Mode::NAVIGATION, true, true,
-                          false, true) == Mode::NAVIGATION);
-  assert(SelectOutputMode(Mode::ROTOR, false, Mode::NAVIGATION, true, false,
-                          false, true) == Mode::ROTOR);
-  assert(SelectOutputMode(Mode::HOLE, false, Mode::NAVIGATION, true, false,
-                          false, true) == Mode::RELAX);
-}
-
-void ExplicitMotionIgnoresLegacyEvents() {
-  using Pldx::DualBoardControl::SelectRequestedMode;
-  CMD::ChassisControl control{};
-  control.motion = CMD::ChassisMotion::ROTOR;
-  assert(SelectRequestedMode(control, Mode::HOLE) == Mode::HOLE);
-  control.explicit_requests = true;
-  assert(SelectRequestedMode(control, Mode::RELAX) == Mode::ROTOR);
-  control.motion = CMD::ChassisMotion::FOLLOW;
-  control.folded_request = true;
-  assert(SelectRequestedMode(control, Mode::ROTOR) == Mode::FOLLOW);
-  control.motion = CMD::ChassisMotion::RELAX;
-  assert(SelectRequestedMode(control, Mode::HOLE) == Mode::RELAX);
-}
-
 void DrivesManualConfigurationInMeasuredOrder() {
   using Pldx::FoldAction;
   using Pldx::LifterPosition;
   using Pldx::DualBoardControl::ConfigurationControl;
   using Pldx::DualBoardControl::ConfigurationInput;
   ConfigurationControl controller;
-  ConfigurationInput input{.request = Mode::HOLE,
+  ConfigurationInput input{.request = Mode::ROTOR,
                            .actual_mode = Mode::ROTOR,
                            .position = LifterPosition::TOP,
-                           .feedback_valid = true};
+                           .feedback_valid = true,
+                           .folded_request = true};
   const auto expect = [&](uint32_t time_ms, Mode mode, FoldAction fold) {
     input.yaw_sample_us = 1U + time_ms * 1000U;
     const auto output = controller.Step(input);
@@ -267,6 +222,7 @@ void DrivesManualConfigurationInMeasuredOrder() {
   assert(expect(80, Mode::HOLE, FoldAction::BOTTOM));
 
   input.request = Mode::ROTOR;
+  input.folded_request = false;
   expect(90, Mode::HOLE, FoldAction::TOP);
   input.position = LifterPosition::TOP;
   expect(100, Mode::FOLLOW, FoldAction::TOP);
@@ -286,10 +242,11 @@ void FollowsLatestRequestDuringConfigurationChange() {
   using Pldx::DualBoardControl::ConfigurationControl;
   using Pldx::DualBoardControl::ConfigurationInput;
   ConfigurationControl controller;
-  ConfigurationInput input{.request = Mode::HOLE,
+  ConfigurationInput input{.request = Mode::ROTOR,
                            .actual_mode = Mode::FOLLOW,
                            .position = LifterPosition::TOP,
-                           .feedback_valid = true};
+                           .feedback_valid = true,
+                           .folded_request = true};
   const auto expect = [&](uint32_t time_ms, Mode mode, FoldAction fold) {
     input.yaw_sample_us = 1U + time_ms * 1000U;
     const auto output = controller.Step(input);
@@ -298,29 +255,35 @@ void FollowsLatestRequestDuringConfigurationChange() {
 
   expect(0, Mode::HOLE, FoldAction::HOLD);
   input.request = Mode::ROTOR;
+  input.folded_request = false;
   expect(10, Mode::FOLLOW, FoldAction::TOP);
-  input.request = Mode::HOLE;
+  input.request = Mode::ROTOR;
+  input.folded_request = true;
   input.actual_mode = Mode::HOLE;
   input.yaw_rad = 0.78539816F;
   expect(20, Mode::HOLE, FoldAction::HOLD);
   expect(70, Mode::HOLE, FoldAction::BOTTOM);
   input.position = LifterPosition::MIDDLE;
   input.request = Mode::ROTOR;
+  input.folded_request = false;
   expect(80, Mode::HOLE, FoldAction::TOP);
   input.yaw_rad = 0.70F;
   expect(90, Mode::HOLE, FoldAction::HOLD);
-  input.request = Mode::HOLE;
+  input.request = Mode::ROTOR;
+  input.folded_request = true;
   input.yaw_rad = 0.78539816F;
   expect(100, Mode::HOLE, FoldAction::HOLD);
   expect(150, Mode::HOLE, FoldAction::BOTTOM);
 
   input.request = Mode::ROTOR;
+  input.folded_request = false;
   expect(160, Mode::HOLE, FoldAction::TOP);
   input.position = LifterPosition::TOP;
   expect(170, Mode::FOLLOW, FoldAction::TOP);
   input.actual_mode = Mode::FOLLOW;
   input.yaw_rad = 0.3F;
-  input.request = Mode::HOLE;
+  input.request = Mode::ROTOR;
+  input.folded_request = true;
   expect(180, Mode::HOLE, FoldAction::HOLD);
   input.yaw_rad = 0.78539816F;
   expect(240, Mode::HOLE, FoldAction::HOLD);
@@ -352,7 +315,8 @@ void StopsAndRestartsFromMeasuredConfiguration() {
   expect(70, Mode::HOLE, FoldAction::TOP);
   input.request = Mode::RELAX;
   expect(71, Mode::RELAX, FoldAction::HOLD);
-  input.request = Mode::HOLE;
+  input.request = Mode::ROTOR;
+  input.folded_request = true;
   input.position = LifterPosition::MIDDLE;
   expect(80, Mode::HOLE, FoldAction::HOLD);
   input.feedback_valid = false;
@@ -362,6 +326,7 @@ void StopsAndRestartsFromMeasuredConfiguration() {
   expect(190, Mode::HOLE, FoldAction::BOTTOM);
 
   input.request = Mode::ROTOR;
+  input.folded_request = false;
   input.position = LifterPosition::TOP;
   input.actual_mode = Mode::FOLLOW;
   input.yaw_rad = 0.0F;
@@ -380,12 +345,13 @@ void RepeatedYawSampleDoesNotCountAsSettled() {
   using Pldx::DualBoardControl::ConfigurationControl;
   using Pldx::DualBoardControl::ConfigurationInput;
   ConfigurationControl controller;
-  ConfigurationInput input{.request = Mode::HOLE,
+  ConfigurationInput input{.request = Mode::ROTOR,
                            .actual_mode = Mode::HOLE,
                            .position = LifterPosition::TOP,
                            .yaw_rad = 0.78539816F,
                            .feedback_valid = true,
-                           .yaw_sample_us = 1000U};
+                           .yaw_sample_us = 1000U,
+                           .folded_request = true};
   assert(controller.Step(input).fold == FoldAction::HOLD);
   assert(controller.Step(input).fold == FoldAction::HOLD);
   input.yaw_sample_us = 101000U;
@@ -403,8 +369,7 @@ void SeparatesExplicitMotionFromMeasuredConfiguration() {
   ConfigurationInput input{.request = Mode::FOLLOW,
                            .actual_mode = Mode::FOLLOW,
                            .position = LifterPosition::TOP,
-                           .feedback_valid = true,
-                           .explicit_requests = true};
+                           .feedback_valid = true};
   const auto expect = [&](uint32_t time_ms, Mode mode, FoldAction fold,
                           bool folded = false) {
     input.yaw_sample_us = 1U + time_ms * 1000U;
@@ -475,8 +440,7 @@ void RequiresCurrentFollowAlignmentBeforeRotor() {
                            .actual_mode = Mode::FOLLOW,
                            .position = LifterPosition::TOP,
                            .feedback_valid = true,
-                           .yaw_sample_us = 1U,
-                           .explicit_requests = true};
+                           .yaw_sample_us = 1U};
   assert(controller.Step(input).mode == Mode::FOLLOW);
   input.yaw_sample_us = 50'001U;
   assert(controller.Step(input).mode == Mode::FOLLOW);
@@ -502,9 +466,7 @@ int main() {
   EncoderFailsClosed();
   NavigationVelocityGoldenVector();
   UseCapacitorFrameRoundTrip();
-  SelectsChassisOutputMode();
-  ExplicitRelaxOverridesNavigation();
-  ExplicitMotionIgnoresLegacyEvents();
+  MapsArbitratedMotionToWireMode();
   MapsManualHoleVelocityInFoldedFrontFrame();
   DrivesManualConfigurationInMeasuredOrder();
   FollowsLatestRequestDuringConfigurationChange();

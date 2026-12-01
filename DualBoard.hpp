@@ -52,7 +52,6 @@ inline constexpr float CHASSIS_VELOCITY_SCALE = 1000.0F;
 inline constexpr uint8_t RESERVED_MASK = 0xF0U;
 inline constexpr uint8_t MODE_MASK = 0x0FU;
 inline constexpr uint32_t USE_CAPACITOR_ID_OFFSET = 0x11U;
-inline constexpr char NAV_CHASSIS_MODE_TOPIC[] = "nav_chassis_mode";
 inline constexpr char USE_CAPACITOR_TOPIC[] = "use_capacitor";
 
 enum class Mode : uint8_t {
@@ -101,34 +100,20 @@ inline bool UsesChassisVelocity(Mode mode) {
          mode == Mode::HOLE;
 }
 
-inline Mode SelectRequestedMode(const CMD::ChassisControl& control,
-                                Mode legacy_mode) {
-  if (!control.explicit_requests) {
-    return legacy_mode;
-  }
-  switch (control.motion) {
+/** CMD 已仲裁的底盘运动方式到线上帧模式的映射。 */
+inline Mode MotionMode(CMD::ChassisMotion motion) {
+  switch (motion) {
     case CMD::ChassisMotion::FOLLOW:
       return Mode::FOLLOW;
     case CMD::ChassisMotion::ROTOR:
       return Mode::ROTOR;
+    case CMD::ChassisMotion::NAVIGATION:
+      return Mode::NAVIGATION;
+    case CMD::ChassisMotion::NAVIGATION_ROTOR:
+      return Mode::NAVIGATION_ROTOR;
     default:
       return Mode::RELAX;
   }
-}
-
-inline Mode SelectOutputMode(Mode rc_mode, bool nav_valid, Mode nav_mode,
-                             bool auto_ctrl, bool ai_chassis_online,
-                             bool rc_lost, bool explicit_requests = false) {
-  if (rc_lost || (explicit_requests && rc_mode == Mode::RELAX)) {
-    return Mode::RELAX;
-  }
-  if (auto_ctrl && ai_chassis_online && nav_valid) {
-    return nav_mode == Mode::HOLE ? Mode::RELAX : nav_mode;
-  }
-  if (auto_ctrl && rc_mode == Mode::HOLE) {
-    return Mode::RELAX;
-  }
-  return rc_mode;
 }
 
 struct ConfigurationInput {
@@ -138,7 +123,6 @@ struct ConfigurationInput {
   float yaw_rad = 0.0F;
   bool feedback_valid = false;
   uint64_t yaw_sample_us = 0U;
-  bool explicit_requests = false;
   bool folded_request = false;
 };
 
@@ -152,22 +136,17 @@ class ConfigurationControl {
  public:
   ConfigurationOutput Step(const ConfigurationInput& input) {
     const bool supported_request =
-        input.explicit_requests
-            ? (input.request == Mode::FOLLOW || input.request == Mode::ROTOR)
-            : (input.request == Mode::HOLE || input.request == Mode::ROTOR);
+        input.request == Mode::FOLLOW || input.request == Mode::ROTOR;
     if (!input.feedback_valid || !std::isfinite(input.yaw_rad) ||
         input.yaw_sample_us == 0U || !supported_request) {
       Reset();
       return {};
     }
 
-    const bool folded_request = input.explicit_requests
-                                    ? input.folded_request
-                                    : input.request == Mode::HOLE;
-    if (folded_request || input.position != LifterPosition::TOP) {
+    if (input.folded_request || input.position != LifterPosition::TOP) {
       rotor_allowed_ = false;
       const bool aligned = IsSettled(input, Mode::HOLE, HOLE_ANGLE_RAD);
-      if (folded_request) {
+      if (input.folded_request) {
         return {Mode::HOLE, aligned ? FoldAction::BOTTOM : FoldAction::HOLD,
                 aligned && input.position == LifterPosition::BOTTOM};
       }
@@ -528,9 +507,9 @@ struct __attribute__((packed)) ChassisFeedback {
   float vy_mps;
   float wz_rad_s;     /* 轮速正解算的偏航角速度 */
   float gyro_z_rad_s; /* 底盘 IMU 陀螺 z（最近一次 MotionFrame） */
-  uint32_t sequence; /* 由 CAN 8 位序号扩展；跳号表示 CAN/USB 丢包 */
-  uint32_t stamp_us; /* 云台板收到 CAN 帧时的 µs 时钟低 32 位 */
-  uint8_t mode;      /* 底盘实际模式（DualBoardControl::Mode 线值） */
+  uint32_t sequence;  /* 由 CAN 8 位序号扩展；跳号表示 CAN/USB 丢包 */
+  uint32_t stamp_us;  /* 云台板收到 CAN 帧时的 µs 时钟低 32 位 */
+  uint8_t mode;       /* 底盘实际模式（DualBoardControl::Mode 线值） */
   // bit0 valid; bit1..4 wheel0..3; bit5 link; bit6 gyro valid.
   uint8_t flags;
 };
@@ -1002,7 +981,6 @@ class DualBoard {
     }
 
     RegisterRoleTopics();
-    RegisterModeEvent();
     RegisterCmdEvent();
     RegisterCanRx();
 
@@ -1011,8 +989,6 @@ class DualBoard {
   }
 
   void OnMonitor() {}
-
-  LibXR::Event& GetEvent() { return dual_board_event_; }
 
   bool IsOnline() const { return online_; }
 
@@ -1296,9 +1272,6 @@ class DualBoard {
       state_.chassis_feedback_topic_ =
           CreateTopic<Pldx::DualBoardControl::ChassisFeedback>(
               Pldx::DualBoardControl::CHASSIS_FEEDBACK_TOPIC, true);
-      CreateTopic<uint32_t>(Pldx::DualBoardControl::NAV_CHASSIS_MODE_TOPIC);
-      RegisterTopicCallback<uint32_t, &DualBoard::OnNavChassisMode>(
-          Pldx::DualBoardControl::NAV_CHASSIS_MODE_TOPIC);
       CreateTopic<bool>(Pldx::DualBoardControl::USE_CAPACITOR_TOPIC);
       RegisterTopicCallback<bool, &DualBoard::OnLocalUseCapacitor>(
           Pldx::DualBoardControl::USE_CAPACITOR_TOPIC);
@@ -1385,30 +1358,6 @@ class DualBoard {
         },
         this);
     LibXR::Topic(topic_handle).RegisterCallback(callback);
-  }
-
-  void RegisterModeEvent() {
-    auto callback = LibXR::Callback<uint32_t>::Create(
-        [](bool in_isr, DualBoard* self, uint32_t event_id) {
-          UNUSED(in_isr);
-          self->OnLocalModeEvent(event_id);
-        },
-        this);
-
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::RELAX),
-                               callback);
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::INDEPENDENT),
-                               callback);
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::ROTOR),
-                               callback);
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::FOLLOW),
-                               callback);
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::NAVIGATION),
-                               callback);
-    dual_board_event_.Register(
-        static_cast<uint32_t>(ChassisMode::NAVIGATION_ROTOR), callback);
-    dual_board_event_.Register(static_cast<uint32_t>(ChassisMode::HOLE),
-                               callback);
   }
 
   void RegisterCmdEvent() {
@@ -1506,14 +1455,8 @@ class DualBoard {
       }
       state_.local_chassis_command_ = control.command;
       state_.local_control_ = control;
-      const auto requested_mode = Pldx::DualBoardControl::SelectRequestedMode(
-          control,
-          static_cast<Pldx::DualBoardControl::Mode>(state_.rc_chassis_mode_));
-      state_.committed_mode_ = Pldx::DualBoardControl::SelectOutputMode(
-          requested_mode, state_.nav_mode_valid_,
-          static_cast<Pldx::DualBoardControl::Mode>(state_.nav_chassis_mode_),
-          control.mode == CMD::Mode::CMD_AUTO_CTRL, control.ai_chassis_online,
-          !control.rc_online, control.explicit_requests);
+      state_.committed_mode_ =
+          Pldx::DualBoardControl::MotionMode(control.motion);
       state_.local_chassis_command_time_ms_ =
           static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
     } else {
@@ -1594,39 +1537,12 @@ class DualBoard {
     }
   }
 
-  void OnNavChassisMode(const uint32_t& mode) {
-    if constexpr (ROLE == DualBoardRole::GIMBAL) {
-      if (!IsSupportedMode(mode)) {
-        return;
-      }
-
-      LibXR::Mutex::LockGuard lock(data_mutex_);
-      state_.nav_chassis_mode_ = static_cast<uint8_t>(mode);
-      state_.nav_mode_valid_ = true;
-    } else {
-      UNUSED(mode);
-    }
-  }
-
   void OnLocalUseCapacitor(const bool& enabled) {
     if constexpr (ROLE == DualBoardRole::GIMBAL) {
       LibXR::Mutex::LockGuard lock(data_mutex_);
       state_.local_use_capacitor_ = enabled;
     } else {
       UNUSED(enabled);
-    }
-  }
-
-  void OnLocalModeEvent(uint32_t mode) {
-    if constexpr (ROLE == DualBoardRole::GIMBAL) {
-      if (!IsSupportedMode(mode)) {
-        return;
-      }
-
-      LibXR::Mutex::LockGuard lock(data_mutex_);
-      state_.rc_chassis_mode_ = static_cast<uint8_t>(mode);
-    } else {
-      UNUSED(mode);
     }
   }
 
@@ -1985,8 +1901,7 @@ class DualBoard {
                                 : state_.committed_mode_;
         const bool manual_configuration =
             manual_configuration_interlock_ &&
-            (state_.local_control_.mode == CMD::Mode::CMD_OP_CTRL ||
-             !state_.local_control_.ai_chassis_online);
+            state_.local_control_.source == CMD::ControlSource::CTRL_SOURCE_RC;
         if (manual_configuration_interlock_) {
           fold_command.control_revision =
               state_.local_control_.control_revision;
@@ -2003,9 +1918,7 @@ class DualBoard {
             state_.configuration_control_.Reset();
           }
         }
-        if (RC_LOST || ((manual_configuration ||
-                         state_.local_control_.explicit_requests) &&
-                        selected_mode == Pldx::DualBoardControl::Mode::RELAX)) {
+        if (RC_LOST || selected_mode == Pldx::DualBoardControl::Mode::RELAX) {
           command = {};
         }
         PublishSelectedModeLocked(static_cast<uint8_t>(selected_mode));
@@ -2052,15 +1965,12 @@ class DualBoard {
                            CHASSIS_VELOCITY_TIMEOUT_MS &&
                        !can_bus_fault_.IsSet();
     return state_.configuration_control_.Step(
-        {.request = state_.local_control_.explicit_requests
-                        ? state_.committed_mode_
-                        : static_cast<Mode>(state_.rc_chassis_mode_),
+        {.request = state_.committed_mode_,
          .actual_mode = state_.actual_chassis_mode_,
          .position = feedback.position,
          .yaw_rad = feedback.yaw_rad,
          .feedback_valid = valid,
          .yaw_sample_us = feedback.yaw_sample_us,
-         .explicit_requests = state_.local_control_.explicit_requests,
          .folded_request = state_.local_control_.folded_request});
   }
 
@@ -2952,16 +2862,6 @@ class DualBoard {
     return false;
   }
 
-  bool IsSupportedMode(uint32_t mode) const {
-    return mode == static_cast<uint32_t>(ChassisMode::RELAX) ||
-           mode == static_cast<uint32_t>(ChassisMode::INDEPENDENT) ||
-           mode == static_cast<uint32_t>(ChassisMode::ROTOR) ||
-           mode == static_cast<uint32_t>(ChassisMode::FOLLOW) ||
-           mode == static_cast<uint32_t>(ChassisMode::NAVIGATION) ||
-           mode == static_cast<uint32_t>(ChassisMode::NAVIGATION_ROTOR) ||
-           mode == static_cast<uint32_t>(ChassisMode::HOLE);
-  }
-
   bool online_ = false;
   bool safe_state_published_ = false;
   LibXR::MillisecondTimestamp last_rx_time_ms_{};
@@ -2991,7 +2891,6 @@ class DualBoard {
   LibXR::Topic sentry_remote_buy_hp_times_topic_;
   LibXR::Topic sentry_buy_resurrection_topic_;
   LibXR::Topic sentry_state_topic_;
-  LibXR::Event dual_board_event_;
   LibXR::CAN::Callback can_rx_callback_;
   LibXR::CAN::Callback can_error_callback_;
   LibXR::Flag::Atomic can_bus_fault_;
@@ -3027,11 +2926,8 @@ class DualBoard {
         Pldx::DualBoardControl::Mode::RELAX;
     float local_yaw_angle_ = 0.0f;
     float local_pitch_angle_ = 0.0f;
-    uint8_t rc_chassis_mode_ = static_cast<uint8_t>(ChassisMode::RELAX);
-    uint8_t nav_chassis_mode_ = static_cast<uint8_t>(ChassisMode::RELAX);
     uint8_t last_output_chassis_mode_ =
         static_cast<uint8_t>(ChassisMode::RELAX);
-    bool nav_mode_valid_ = false;
     bool output_relax_ = false;
     bool output_mode_published_ = false;
     bool local_use_capacitor_ = true;
