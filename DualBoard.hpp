@@ -5,9 +5,9 @@
 module_description: 双板定频 CAN 业务帧模块，通过 LibXR Topic 保持上层接口并使用 Classic CAN 固定帧同步双板状态
 depends:
 - id: GUET-PLDX/CMD
-  ref: 8ab89c06f63dfeef10dc46f1d1a930caf73e9c9b
+  ref: 5bebe2117666d95ebddfe7303f6b1448a0d68ae7
 - id: GUET-PLDX/Chassis
-  ref: ebda6e15e1d64acf42b8c608aa9fa3a5756a69e8
+  ref: c71fe88eef35dd2ce70bf203435e944d8431731a
 - id: GUET-PLDX/PowerControl
   ref: 09bbad16006ceccb0d457756cad76387010c5e4f
 - id: GUET-PLDX/Referee
@@ -2915,15 +2915,64 @@ class DualBoard {
   LibXR::Mutex data_mutex_;
 
   struct GimbalState {
+    CMD::ChassisCMD local_chassis_command_{};
+    CMD::ChassisControl local_control_{};
+    Pldx::DualBoardControl::Mode committed_mode_ =
+        Pldx::DualBoardControl::Mode::RELAX;
+    Pldx::DualBoardControl::Mode actual_chassis_mode_ =
+        Pldx::DualBoardControl::Mode::RELAX;
+    bool local_use_capacitor_ = true;
+    bool upstream_referee_online_ = false;
+    bool referee_layout_status_received_ = false;
+    bool referee_layout_compatible_ = false;
+    bool has_chassis_velocity_sequence_ = false;
+    bool chassis_velocity_stale_ = true;
+    bool chassis_yaw_stale_ = true;
+    bool capacitor_stale_ = true;
+    uint32_t local_chassis_command_time_ms_ = 0U;
+    uint32_t configuration_feedback_time_ms_ = 0U;
+    uint32_t last_chassis_yaw_rx_ms_ = 0U;
+    uint32_t last_capacitor_rx_ms_ = 0U;
+    uint32_t last_chassis_velocity_rx_ms_ = 0U;
+    uint32_t next_chassis_ff_tx_ms_ = 0U;
+    Referee::SourceTimes referee_source_times_{};
+
+    float local_yaw_angle_ = 0.0f;
+    float local_pitch_angle_ = 0.0f;
+    Pldx::ConfigurationFeedback configuration_feedback_{};
+    Referee::RobotGameRefereePack gimbal_sentry_ref_{};
+    Referee::LauncherPack launcher_feedback_{};
+    ChassisMotionState motion_state_{};
+
+    uint8_t last_output_chassis_mode_ =
+        static_cast<uint8_t>(ChassisMode::RELAX);
+    bool output_relax_ = false;
+    bool output_mode_published_ = false;
+    uint16_t local_referee_valid_mask_ = 0U;
+    uint16_t upstream_referee_valid_mask_ = 0U;
+    RefereeAssembly referee_assemblies_[11]{};
+    SentryDecisionFrame pending_decision_{
+        SentryDecision::VERSION, 0U, 0U, 0U, 0U, 0U, 0U};
+    uint8_t chassis_ff_sequence_ = 0U;
+    uint32_t chassis_velocity_sequence_ = 0U;
+    uint8_t tx_sequence_ = 0;
+    uint8_t use_capacitor_sequence_ = 0U;
+    uint8_t decision_sequence_ = 0U;
+    std::atomic<uint32_t> decision_update_drops_{0};
+    uint32_t last_decision_drop_log_ms_ = 0U;
+    uint32_t reported_decision_update_drops_ = 0U;
+    bool decision_drop_log_started_ = false;
+
+    Pldx::DualBoardControl::ConfigurationControl configuration_control_;
+    SentryDecision::RetryController decision_retry_{};
     LibXR::Topic chassis_motion_state_topic_;
     LibXR::Topic chassis_imu_yaw_topic_;
     LibXR::Topic chassis_imu_yaw_valid_topic_;
     LibXR::Topic chassis_capacitor_capacity_topic_;
     LibXR::Topic chassis_capacitor_valid_topic_;
     LibXR::Topic chassis_feedback_topic_;
-    uint32_t local_chassis_command_time_ms_ = 0U;
-    uint32_t next_chassis_ff_tx_ms_ = 0U;
-    uint8_t chassis_ff_sequence_ = 0U;
+    LibXR::Topic configuration_fold_topic_;
+    LibXR::Topic configuration_folded_topic_;
     LibXR::SPSCQueue<uint16_t> sentry_buy_bullet_updates_{
         DECISION_UPDATE_QUEUE_CAPACITY};
     LibXR::SPSCQueue<uint8_t> sentry_remote_buy_bullet_updates_{
@@ -2934,52 +2983,6 @@ class DualBoard {
         DECISION_UPDATE_QUEUE_CAPACITY};
     LibXR::SPSCQueue<uint8_t> sentry_state_updates_{
         DECISION_UPDATE_QUEUE_CAPACITY};
-    std::atomic<uint32_t> decision_update_drops_{0};
-    CMD::ChassisCMD local_chassis_command_{};
-    CMD::ChassisControl local_control_{};
-    Pldx::DualBoardControl::Mode committed_mode_ =
-        Pldx::DualBoardControl::Mode::RELAX;
-    float local_yaw_angle_ = 0.0f;
-    float local_pitch_angle_ = 0.0f;
-    uint8_t last_output_chassis_mode_ =
-        static_cast<uint8_t>(ChassisMode::RELAX);
-    bool output_relax_ = false;
-    bool output_mode_published_ = false;
-    bool local_use_capacitor_ = true;
-    Pldx::DualBoardControl::Mode actual_chassis_mode_ =
-        Pldx::DualBoardControl::Mode::RELAX;
-    Pldx::ConfigurationFeedback configuration_feedback_{};
-    uint32_t configuration_feedback_time_ms_ = 0U;
-    Pldx::DualBoardControl::ConfigurationControl configuration_control_;
-    LibXR::Topic configuration_fold_topic_;
-    LibXR::Topic configuration_folded_topic_;
-    Referee::RobotGameRefereePack gimbal_sentry_ref_{};
-    Referee::LauncherPack launcher_feedback_{};
-    RefereeAssembly referee_assemblies_[11]{};
-    Referee::SourceTimes referee_source_times_{};
-    uint16_t local_referee_valid_mask_ = 0U;
-    uint16_t upstream_referee_valid_mask_ = 0U;
-    bool upstream_referee_online_ = false;
-    bool referee_layout_status_received_ = false;
-    bool referee_layout_compatible_ = false;
-    ChassisMotionState motion_state_{};
-    SentryDecisionFrame pending_decision_{
-        SentryDecision::VERSION, 0U, 0U, 0U, 0U, 0U, 0U};
-    SentryDecision::RetryController decision_retry_{};
-    uint32_t last_chassis_yaw_rx_ms_ = 0U;
-    uint32_t last_capacitor_rx_ms_ = 0U;
-    uint32_t last_chassis_velocity_rx_ms_ = 0U;
-    uint32_t chassis_velocity_sequence_ = 0U;
-    bool has_chassis_velocity_sequence_ = false;
-    bool chassis_velocity_stale_ = true;
-    uint32_t last_decision_drop_log_ms_ = 0U;
-    uint32_t reported_decision_update_drops_ = 0U;
-    uint8_t tx_sequence_ = 0;
-    uint8_t use_capacitor_sequence_ = 0U;
-    uint8_t decision_sequence_ = 0U;
-    bool decision_drop_log_started_ = false;
-    bool chassis_yaw_stale_ = true;
-    bool capacitor_stale_ = true;
   };
 
   struct ChassisState {
