@@ -4,6 +4,12 @@
 
 `DualBoard` 是面向 RoboMaster 双主控的定频 CAN 业务帧模块。它保留 LibXR Topic 作为模块边界：上层模块通过 `control_state` 接入云台控制结果，底盘侧发布 `chassis_cmd`，并使用 `yawmotor_angle`、`pitchmotor_angle`、`launcher_ref` 和 `dualboard_chassis_mode`，但板间物理传输不再转发完整 Topic packet，而是使用固定 8 字节 Classic CAN 帧。
 
+## 遥控在线状态与命令时效
+
+云台端仅从 `control_state` 的 `rc_online` 接收 CMD 仲裁后的遥控在线结论，不订阅 CMD 上下线事件。收到离线快照时立即清零本地命令、复位折展联锁并发布 RELAX；恢复后的首份在线快照直接参与选择。构造参数中的 `CMD*` 保留以维持现有装配接口，模块不保存或订阅该指针。
+
+本地快照超过 `offline_timeout_ms` 未更新时输出 RELAX。该时间戳由每次 CMD 快照更新，包括 AI 提交，表示 CMD 发布是否停止，不表示接收机帧年龄。前馈仍在超过 30 ms 未更新时撤销。遥控输入源、视觉和导航各自负责已有的输入超时；对端链路及反馈时效保持独立。
+
 ## 角色
 
 - `DualBoard<DualBoardRole::GIMBAL, Omni>`：云台板，发送运动控制帧，接收底盘板裁判帧，完整重组后发布本地 `sentry_ref`。

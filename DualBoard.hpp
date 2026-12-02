@@ -956,7 +956,6 @@ class DualBoard {
         rx_id_(rx_id),
         offline_timeout_ms_(offline_timeout_ms),
         chassis_(chassis),
-        cmd_(cmd),
         mode_topic_name_(mode_topic_name),
         sentry_buy_bullet_num_topic_name_(sentry_buy_bullet_num_topic_name),
         sentry_remote_buy_bullet_times_topic_name_(
@@ -970,6 +969,7 @@ class DualBoard {
         manual_configuration_interlock_(manual_configuration_interlock),
         power_control_(power_control),
         rx_frames_(rx_buffer_size) {
+    UNUSED(cmd);
     ASSERT(rx_buffer_size > 0U);
     REQUIRE(RefereeCanCodec::HasUniqueCanIds(
         ROLE == DualBoardRole::CHASSIS ? tx_id_ : rx_id_,
@@ -981,7 +981,6 @@ class DualBoard {
     }
 
     RegisterRoleTopics();
-    RegisterCmdEvent();
     RegisterCanRx();
 
     thread_.Create(this, ThreadEntry, "DualBoard", 1536,
@@ -1360,33 +1359,6 @@ class DualBoard {
     LibXR::Topic(topic_handle).RegisterCallback(callback);
   }
 
-  void RegisterCmdEvent() {
-    if constexpr (ROLE == DualBoardRole::GIMBAL) {
-      if (cmd_ == nullptr) {
-        return;
-      }
-
-      auto lost_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-          [](bool in_isr, DualBoard* self, uint32_t event_id) {
-            UNUSED(in_isr);
-            UNUSED(event_id);
-            self->SetLocalModeRelax();
-          },
-          this);
-
-      auto start_ctrl_callback = LibXR::Callback<uint32_t>::Create(
-          [](bool in_isr, DualBoard* self, uint32_t event_id) {
-            UNUSED(in_isr);
-            UNUSED(event_id);
-            self->ClearLocalModeRelax();
-          },
-          this);
-
-      cmd_->GetEvent().Register(CMD::CMD_EVENT_LOST_CTRL, lost_ctrl_callback);
-      cmd_->GetEvent().Register(CMD::CMD_EVENT_START_CTRL, start_ctrl_callback);
-    }
-  }
-
   void RegisterCanRx() {
     can_rx_callback_ = LibXR::CAN::Callback::Create(
         [](bool in_isr, DualBoard* self, const LibXR::CAN::ClassicPack& pack) {
@@ -1455,6 +1427,11 @@ class DualBoard {
       }
       state_.local_chassis_command_ = control.command;
       state_.local_control_ = control;
+      if (!control.rc_online) {
+        state_.local_chassis_command_ = {};
+        state_.configuration_control_.Reset();
+        PublishSelectedModeLocked(static_cast<uint8_t>(ChassisMode::RELAX));
+      }
       const bool navigation =
           control.source == CMD::ControlSource::CTRL_SOURCE_AI;
       const auto motion =
@@ -1558,23 +1535,6 @@ class DualBoard {
       state_.local_use_capacitor_ = enabled;
     } else {
       UNUSED(enabled);
-    }
-  }
-
-  void SetLocalModeRelax() {
-    if constexpr (ROLE == DualBoardRole::GIMBAL) {
-      LibXR::Mutex::LockGuard lock(data_mutex_);
-      state_.local_chassis_command_ = {};
-      state_.output_relax_ = true;
-      state_.configuration_control_.Reset();
-      PublishSelectedModeLocked(static_cast<uint8_t>(ChassisMode::RELAX));
-    }
-  }
-
-  void ClearLocalModeRelax() {
-    if constexpr (ROLE == DualBoardRole::GIMBAL) {
-      LibXR::Mutex::LockGuard lock(data_mutex_);
-      state_.output_relax_ = false;
     }
   }
 
@@ -1829,7 +1789,7 @@ class DualBoard {
       {
         LibXR::Mutex::LockGuard lock(data_mutex_);
         value = state_.local_chassis_command_;
-        if (state_.output_relax_ || !state_.local_control_.rc_online)
+        if (!state_.local_control_.rc_online)
           value = {};
         received_ms = state_.local_chassis_command_time_ms_;
       }
@@ -1908,19 +1868,20 @@ class DualBoard {
         yaw_angle = state_.local_yaw_angle_;
         pitch_angle = state_.local_pitch_angle_;
         use_capacitor = state_.local_use_capacitor_;
-        const bool RC_LOST = state_.output_relax_ ||
-                             !state_.local_control_.rc_online ||
-                             now_ms - state_.local_chassis_command_time_ms_ >
-                                 offline_timeout_ms_;
-        selected_mode = RC_LOST ? Pldx::DualBoardControl::Mode::RELAX
-                                : state_.committed_mode_;
+        // This timestamp tracks all CMD publications, including FeedAI.
+        const bool command_unavailable =
+            !state_.local_control_.rc_online ||
+            now_ms - state_.local_chassis_command_time_ms_ > offline_timeout_ms_;
+        selected_mode = command_unavailable
+                            ? Pldx::DualBoardControl::Mode::RELAX
+                            : state_.committed_mode_;
         const bool manual_configuration =
             manual_configuration_interlock_ &&
             state_.local_control_.source == CMD::ControlSource::CTRL_SOURCE_RC;
         if (manual_configuration_interlock_) {
           fold_command.control_revision =
               state_.local_control_.control_revision;
-          if (!RC_LOST && manual_configuration) {
+          if (!command_unavailable && manual_configuration) {
             const auto output = SelectManualConfiguration(now_ms);
             selected_mode = output.mode;
             fold_command.action = output.fold;
@@ -1933,7 +1894,8 @@ class DualBoard {
             state_.configuration_control_.Reset();
           }
         }
-        if (RC_LOST || selected_mode == Pldx::DualBoardControl::Mode::RELAX) {
+        if (command_unavailable ||
+            selected_mode == Pldx::DualBoardControl::Mode::RELAX) {
           command = {};
         }
         PublishSelectedModeLocked(static_cast<uint8_t>(selected_mode));
@@ -2887,7 +2849,6 @@ class DualBoard {
   uint32_t rx_id_;
   uint32_t offline_timeout_ms_;
   Chassis<ChassisType>* chassis_;
-  CMD* cmd_;
   const char* mode_topic_name_;
   const char* sentry_buy_bullet_num_topic_name_;
   const char* sentry_remote_buy_bullet_times_topic_name_;
@@ -2946,7 +2907,6 @@ class DualBoard {
 
     uint8_t last_output_chassis_mode_ =
         static_cast<uint8_t>(ChassisMode::RELAX);
-    bool output_relax_ = false;
     bool output_mode_published_ = false;
     uint16_t local_referee_valid_mask_ = 0U;
     uint16_t upstream_referee_valid_mask_ = 0U;
