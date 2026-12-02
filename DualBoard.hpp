@@ -5,9 +5,9 @@
 module_description: 双板定频 CAN 业务帧模块，通过 LibXR Topic 保持上层接口并使用 Classic CAN 固定帧同步双板状态
 depends:
 - id: GUET-PLDX/CMD
-  ref: f197ce0b06fdde7dec11a95a15be94633e2c6f47
+  ref: 8ab89c06f63dfeef10dc46f1d1a930caf73e9c9b
 - id: GUET-PLDX/Chassis
-  ref: 79cef5584b5bd34f61edb0580279a7ab8ea1af71
+  ref: ebda6e15e1d64acf42b8c608aa9fa3a5756a69e8
 - id: GUET-PLDX/PowerControl
   ref: 09bbad16006ceccb0d457756cad76387010c5e4f
 - id: GUET-PLDX/Referee
@@ -100,7 +100,7 @@ inline bool UsesChassisVelocity(Mode mode) {
          mode == Mode::HOLE;
 }
 
-/** CMD 已仲裁的底盘运动方式到线上帧模式的映射。 */
+/** 运动请求到线上帧模式的映射。 */
 inline Mode MotionMode(CMD::ChassisMotion motion) {
   switch (motion) {
     case CMD::ChassisMotion::FOLLOW:
@@ -1455,8 +1455,23 @@ class DualBoard {
       }
       state_.local_chassis_command_ = control.command;
       state_.local_control_ = control;
+      const bool navigation =
+          control.source == CMD::ControlSource::CTRL_SOURCE_AI;
+      const auto motion =
+          navigation ? control.navigation_motion : control.remote_motion;
+      const bool valid_motion =
+          navigation ? (motion == CMD::ChassisMotion::NAVIGATION ||
+                        motion == CMD::ChassisMotion::NAVIGATION_ROTOR)
+                     : (control.source == CMD::ControlSource::CTRL_SOURCE_RC &&
+                        (motion == CMD::ChassisMotion::RELAX ||
+                         motion == CMD::ChassisMotion::FOLLOW ||
+                         motion == CMD::ChassisMotion::ROTOR));
       state_.committed_mode_ =
-          Pldx::DualBoardControl::MotionMode(control.motion);
+          !control.rc_online ||
+                  control.remote_motion == CMD::ChassisMotion::RELAX ||
+                  !valid_motion
+              ? Pldx::DualBoardControl::Mode::RELAX
+              : Pldx::DualBoardControl::MotionMode(motion);
       state_.local_chassis_command_time_ms_ =
           static_cast<uint32_t>(LibXR::Timebase::GetMilliseconds());
     } else {
